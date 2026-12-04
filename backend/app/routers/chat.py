@@ -1,13 +1,17 @@
 from app.services.rag_service import get_rag_stream
 from app.models.document import Document, DocumentStatus
 from app.database import get_db
+from app.core.gemini_client import GeminiError
 from sqlalchemy.orm import Session
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.models.user import User
 from app.core.security import get_current_user
+import logging
+import json
 
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -48,16 +52,26 @@ def chat(
         )
 
     # Return a streaming SSE response
+    def safe_rag_stream():
+        try:
+            yield from get_rag_stream(request.query, doc_ids_str)
+        except GeminiError as err:
+            logger.warning("Gemini error during chat stream (%s): %s", err.status_code, err.message)
+            yield f"data: {json.dumps({'type': 'error', 'content': err.message})}\n\n"
+            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+        except Exception:
+            logger.exception("Unexpected error during chat stream")
+            yield f"data: {json.dumps({'type': 'error', 'content': 'Something went wrong while generating your answer. Please try again.'})}\n\n"
+            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+
     return StreamingResponse(
-        get_rag_stream(request.query, doc_ids_str),
+        safe_rag_stream(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",  # disables Nginx buffering if deployed
-        }
+            "X-Accel-Buffering": "no",
+        },
     )
-
-
 
 
     
